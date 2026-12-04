@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#060208">
+<title>I♥Y</title>
+<style>
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    background: #060208;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100vmin;
+    height: 100vmin;
+  }
+</style>
+</head>
+<body>
+<canvas id="heart"></canvas>
+<script>
+(function () {
+  'use strict';
+
+  // ===== Canvas =====
+  const canvas = document.getElementById('heart');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const W = 1200, H = 1200;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width  = W * dpr;
+  canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // ===== Config =====
+  const SC = 25;
+  const OY = 24;
+  const DURATION_MS = 16000;
+  const TICK_MS = 16;
+  const ANIM_FRAMES = 42;
+  const LIFT = 42;
+  const GAP = 10;
+  const SIZES = [10, 12, 14, 16];
+  const FONT_FAMILY = 'Arial, "Noto Sans", "Helvetica Neue", sans-serif';
+  const BG = '#060208';
+  const BG_RGB = [6/255, 2/255, 8/255];
+
+  const WINE    = [0.58, 0.00, 0.09];
+  const CRIMSON = [0.90, 0.05, 0.14];
+  const BLOOD   = [0.98, 0.10, 0.16];
+  const FLASH   = [1.00, 0.78, 0.78];
+
+  const PHRASES = [
+  "У тебя потрясающая улыбка",
+  "Ты невероятно обаятельная",
+  "Саша, ты очень стильная",
+  "Ты чудесная",
+  "У тебя красивые глаза",
+  "Ты очень милая",
+  "Ты умеешь вдохновлять",
+  "У тебя нежный и приятный голос",
+  "Ты восхитетельна",
+  "Ты восьмое чудо света",
+  "Ты выглядишь всегда великолепно",
+  "Ты восхитетельна",
+  "С тобой мир становится ярче",
+  "Самая красивая",
+  "У тебя прекрасная энергетика",
+  "Ты чудо",
+  "Ты прекрасна",
+  "Ты всегда прекрасна",
+  "Ты ослепительна красива",
+  "Я люблю тебя, Саша"
+];
+
+  // ===== Utils =====
+  function mulberry32(seed) {
+    return function () {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t = (t + Math.imul(t ^ (t >>> 7), t | 61)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(11);
+
+  const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
+  const easeOutCubic = u => 1 - Math.pow(1 - u, 3);
+
+  function colStr(c) {
+    return 'rgb(' + ((clamp(c[0]) * 255) | 0) + ',' +
+                    ((clamp(c[1]) * 255) | 0) + ',' +
+                    ((clamp(c[2]) * 255) | 0) + ')';
+  }
+  function mix(a, b, k) {
+    return [a[0] + (b[0] - a[0]) * k,
+            a[1] + (b[1] - a[1]) * k,
+            a[2] + (b[2] - a[2]) * k];
+  }
+
+  // ===== Heart curve =====
+  function heartPoint(a) {
+    const x = 16 * Math.pow(Math.sin(a), 3);
+    const y = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
+    return [x * SC, y * SC + OY];
+  }
+
+  const POLY = [];
+  for (let i = 0; i < 720; i++) POLY.push(heartPoint(2 * Math.PI * i / 720));
+
+  let YMAX = -Infinity, YMIN = Infinity;
+  for (const p of POLY) { if (p[1] > YMAX) YMAX = p[1]; if (p[1] < YMIN) YMIN = p[1]; }
+  const CY = (YMAX + YMIN) / 2;
+
+  const toCanvasX = x => W / 2 + x;
+  const toCanvasY = y => H / 2 + CY - y;
+
+  const EDGES = [];
+  for (let i = 0; i < POLY.length; i++) EDGES.push([POLY[i], POLY[(i + 1) % POLY.length]]);
+
+  function spans(y) {
+    const xs = [];
+    for (const e of EDGES) {
+      const [x1, y1] = e[0], [x2, y2] = e[1];
+      if ((y1 <= y && y < y2) || (y2 <= y && y < y1)) {
+        xs.push(x1 + (y - y1) * (x2 - x1) / (y2 - y1));
+      }
+    }
+    xs.sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i + 1 < xs.length; i += 2) out.push([xs[i], xs[i + 1]]);
+    return out;
+  }
+
+  function intersect(A, B) {
+    const out = [];
+    for (const a of A) for (const b of B) {
+      const lo = Math.max(a[0], b[0]), hi = Math.min(a[1], b[1]);
+      if (hi - lo > 14) out.push([lo, hi]);
+    }
+    return out;
+  }
+
+  // ===== Font / measure =====
+  const measureCache = Object.create(null);
+  function setFont(size) { ctx.font = 'bold ' + size + 'px ' + FONT_FAMILY; }
+  function measure(text, size) {
+    const key = size + '|' + text;
+    if (key in measureCache) return measureCache[key];
+    setFont(size);
+    const w = ctx.measureText(text).width;
+    measureCache[key] = w;
+    return w;
+  }
+
+  // ===== Build placement =====
+  function build() {
+    let cycleIdx = 0;
+    let order = PHRASES.slice();
+    const shuffle = arr => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    };
+    shuffle(order);
+    function nextPhrase() {
+      if (cycleIdx >= order.length) { cycleIdx = 0; order = PHRASES.slice(); shuffle(order); }
+      return order[cycleIdx++];
+    }
+
+    const rowH = Math.ceil(SIZES[SIZES.length - 1] * 1.4) + 4;
+    const half = rowH / 2;
+    const placed = [];
+
+    let y = YMAX - half;
+    while (y > YMIN + half) {
+      const row = intersect(spans(y + half), spans(y - half));
+      for (const r of row) {
+        const lo = r[0] + 4, hi = r[1] - 4;
+        if (hi - lo < 20) continue;
+
+        let cur = lo + rng() * 8;
+        const line = [];
+        while (true) {
+          let fit = null;
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const text = nextPhrase();
+            const size = SIZES[Math.floor(rng() * SIZES.length)];
+            const w = measure(text, size);
+            if (isFinite(w) && w > 0 && cur + w <= hi) { fit = { text, size, w }; break; }
+          }
+          if (!fit) break;
+          line.push({ x: cur + fit.w / 2, text: fit.text, size: fit.size, w: fit.w });
+          cur += fit.w + GAP;
+        }
+        if (!line.length) continue;
+
+        if (line.length > 1) {
+          const last = line[line.length - 1];
+          const padRight = hi - (last.x + last.w / 2);
+          for (let i = 0; i < line.length; i++) line[i].x += padRight * i / (line.length - 1);
+        } else {
+          line[0].x = (lo + hi) / 2;
+        }
+
+        for (let i = 0; i < line.length; i++) {
+          const it = line[i];
+          it.y = y;
+          it.edge = (i === 0 || i === line.length - 1);
+          placed.push(it);
+        }
+      }
+      y -= rowH;
+    }
+
+    const mathDist = (x, y) => Math.hypot(x / (16 * SC), (y - CY) / (14.5 * SC));
+    for (const p of placed) {
+      const rad = Math.min(1, mathDist(p.x, p.y));
+      let base = mix(WINE, CRIMSON, 0.25 + 0.75 * rad);
+      base = mix(base, BLOOD, rng() * 0.35 + (p.edge ? 0.3 : 0));
+      p.color = base.map(v => Math.min(1, v));
+      p.rad = rad;
+    }
+
+    const edges = placed.filter(p => p.edge);
+    const inner = placed.filter(p => !p.edge);
+    edges.sort((a, b) => {
+      const aa = (Math.atan2(a.x, a.y - CY) + 2 * Math.PI) % (2 * Math.PI);
+      const bb = (Math.atan2(b.x, b.y - CY) + 2 * Math.PI) % (2 * Math.PI);
+      return aa - bb;
+    });
+    inner.sort((a, b) => (-a.rad + rng() * 0.08) - (-b.rad + rng() * 0.08));
+
+    return edges.concat(inner);
+  }
+
+  // ===== Animation state =====
+  const ORDER = build();
+  const ITEMS = ORDER.map(p => ({
+    p,
+    cx: toCanvasX(p.x),
+    cy: toCanvasY(p.y),
+    dx: (rng() - 0.5) * 20,
+    f: -1,
+    flash: 0
+  }));
+
+  const RATE = ITEMS.length / (DURATION_MS / TICK_MS);
+  let spawnAcc = 0, spawnIdx = 0, allSpawned = false, allDone = false, shimmerTimer = 0;
+  let cachedGlow = null;
+
+  function getGlow() {
+    if (!cachedGlow) {
+      cachedGlow = ctx.createRadialGradient(W/2, H/2, 60, W/2, H/2, W * 0.55);
+      cachedGlow.addColorStop(0,    'rgba(150, 0, 40, 1)');
+      cachedGlow.addColorStop(0.5,  'rgba(70, 0, 18, 0.5)');
+      cachedGlow.addColorStop(1,    'rgba(0, 0, 0, 0)');
+    }
+    return cachedGlow;
+  }
+
+  // ===== Update =====
+  function update(dtMs) {
+    if (!allSpawned) {
+      spawnAcc += RATE * (dtMs / TICK_MS);
+      while (spawnAcc >= 1 && spawnIdx < ITEMS.length) {
+        spawnAcc -= 1;
+        ITEMS[spawnIdx].f = 0;
+        spawnIdx++;
+      }
+      if (spawnIdx >= ITEMS.length) allSpawned = true;
+    }
+
+    let anyAnimating = false;
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      if (it.f >= 0 && it.f < ANIM_FRAMES) {
+        it.f += dtMs / TICK_MS;
+        if (it.f > ANIM_FRAMES) it.f = ANIM_FRAMES;
+        if (it.f < ANIM_FRAMES) anyAnimating = true;
+      }
+      if (it.flash > 0) { it.flash -= dtMs / 260; if (it.flash < 0) it.flash = 0; }
+    }
+
+    if (!anyAnimating && allSpawned) allDone = true;
+
+    if (allDone) {
+      shimmerTimer += dtMs;
+      if (shimmerTimer >= 140) {
+        shimmerTimer = 0;
+        const done = ITEMS.filter(it => it.f >= ANIM_FRAMES);
+        if (done.length) done[Math.floor(Math.random() * done.length)].flash = 0.6;
+      }
+    }
+  }
+
+  // ===== Draw =====
+  function draw() {
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, W, H);
+
+    const progress = spawnIdx / Math.max(1, ITEMS.length);
+    if (progress > 0.02) {
+      ctx.globalAlpha = progress * 0.16;
+      ctx.fillStyle = getGlow();
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    let curSize = -1, curFill = '';
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      if (it.f < 0) continue;
+
+      const p = it.p;
+      let px, py, col;
+
+      if (it.f >= ANIM_FRAMES) {
+        px = it.cx; py = it.cy;
+        col = it.flash > 0 ? mix(p.color, FLASH, it.flash) : p.color;
+      } else {
+        const u = clamp(it.f / ANIM_FRAMES);
+        const e = easeOutCubic(u);
+        px = it.cx + it.dx * (1 - e);
+        py = it.cy + (1 - e) * LIFT;              // поднимается снизу вверх
+        const flashU = clamp((u - 0.55) / 0.45);
+        const flash = 0.75 * Math.sin(Math.PI * flashU);
+        col = mix(BG_RGB, p.color, Math.pow(e, 1.5));
+        col = mix(col, FLASH, flash);
+      }
+
+      if (p.size !== curSize) { setFont(p.size); curSize = p.size; }
+      const fs = colStr(col);
+      if (fs !== curFill) { ctx.fillStyle = fs; curFill = fs; }
+      ctx.fillText(p.text, px, py);
+    }
+  }
+
+  // ===== Main loop =====
+  let lastTime = 0, accum = 0;
+  function loop(now) {
+    if (lastTime === 0) { lastTime = now; requestAnimationFrame(loop); return; }
+    let dt = now - lastTime;
+    lastTime = now;
+    if (dt > 100) dt = 100;
+
+    accum += dt;
+    while (accum >= TICK_MS) { update(TICK_MS); accum -= TICK_MS; }
+
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { lastTime = 0; accum = 0; }
+  });
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
