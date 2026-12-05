@@ -20,6 +20,7 @@
     display: block;
     width: 100vmin;
     height: 100vmin;
+    cursor: crosshair;
   }
 </style>
 </head>
@@ -58,16 +59,25 @@
 
   // ===== Name config =====
   const NAME_TEXT = "Саша";
-  const NAME_MASK_FONT_PX = 400;                  // разрешение маски
-  const NAME_PHRASE_SIZES = [18, 20, 22, 24];     // размеры фраз внутри маски
-  const NAME_ROW_H = Math.ceil(24 * 1.4) + 4;     // ~38
+  const NAME_MASK_FONT_PX = 400;
+  const NAME_PHRASE_SIZES = [18, 20, 22, 24];
+  const NAME_ROW_H = Math.ceil(24 * 1.4) + 4;
   const NAME_MASK_GAP = 8;
-  const NAME_STAGGER_MS = 1200;                   // общая задержка «проявления»
-  const NAME_FADE_MS = 500;                       // fade-in одной фразы
+  const NAME_STAGGER_MS = 1200;
+  const NAME_FADE_MS = 500;
   const NAME_GAP_BELOW_HEART = 20;
   const NAME_BOTTOM_MARGIN = 30;
-  const NAME_WIDTH_RATIO = 0.95;                  // не шире 95% сердца
-  const NAME_LIFT_PX = 20;                        // подъём фразы при появлении (canvas px)
+  const NAME_WIDTH_RATIO = 0.95;
+  const NAME_LIFT_PX = 20;
+
+  // ===== Hover / tap config =====
+  const HOVER_RADIUS        = 70;     // в canvas-пикселях
+  const HOVER_GROW_SPEED    = 10;     // скорость реакции (per-second ease)
+  const HOVER_SCALE         = 1.9;    // до какого масштаба увеличивать
+  const HOVER_MIN_READABLE  = 22;     // min размер в px для фраз имени
+  const HOVER_TINT          = [1.0, 0.92, 0.92];  // тёплый светлый оттенок
+  const HOVER_TINT_MIX      = 0.55;
+  const TOUCH_HOLD_MS       = 2500;   // сколько держать увеличение после тапа
 
   const PHRASES = [
   "У тебя потрясающая улыбка",
@@ -314,7 +324,7 @@
     return { maskBbox, maskCanvas, nameCanvas, nameCtx, textW, textH };
   }
 
-  // ===== Build name items (phrases inside mask bbox) =====
+  // ===== Build name items =====
   function buildNameItems(nd) {
     const cycle = (function () {
       let order = PHRASES.slice();
@@ -357,7 +367,9 @@
               w: w,
               color: base.map(v => Math.min(1, v)),
               progress: 0,
-              flash: 0
+              flash: 0,
+              hv: 0,
+              hoverable: false
             });
             cur += w + NAME_MASK_GAP;
             placed = true;
@@ -370,7 +382,6 @@
     return items;
   }
 
-  // ===== Compute name placement under heart =====
   function computeNamePlacement(nd, heartBbox) {
     const heartW = heartBbox.right - heartBbox.left;
     const nameCenterX = (heartBbox.left + heartBbox.right) / 2;
@@ -397,15 +408,17 @@
     cy: toCanvasY(p.y),
     dx: (rng() - 0.5) * 20,
     f: -1,
-    flash: 0
+    flash: 0,
+    hv: 0
   }));
 
   const RATE = ITEMS.length / (DURATION_MS / TICK_MS);
   let spawnAcc = 0, spawnIdx = 0, allSpawned = false, allDone = false, shimmerTimer = 0;
   let elapsed = 0;
   let cachedGlow = null;
+  let hoverActive = false;
 
-  // ===== Compute heart bbox + name =====
+  // ===== Heart bbox + name =====
   const HEART_BBOX = (function () {
     let top = Infinity, bottom = -Infinity, left = Infinity, right = -Infinity;
     for (const p of POLY) {
@@ -427,6 +440,23 @@
   const nameOffY = namePlacement.offY;
   const nameLiftMask = NAME_LIFT_PX / nameScale;
 
+  // Mark hoverable name items (center inside a real letter)
+  (function markHoverable() {
+    try {
+      const mctx = nameData.maskCanvas.getContext('2d');
+      const data = mctx.getImageData(0, 0, nameData.textW, nameData.textH).data;
+      for (const it of nameItems) {
+        const px = Math.round(it.x);
+        const py = Math.round(it.y);
+        if (px >= 0 && px < nameData.textW && py >= 0 && py < nameData.textH) {
+          it.hoverable = data[(py * nameData.textW + px) * 4 + 3] > 128;
+        }
+      }
+    } catch (e) {
+      for (const it of nameItems) it.hoverable = true;
+    }
+  })();
+
   let nameStarted = false;
   let nameStartAt = 0;
 
@@ -440,8 +470,108 @@
     return cachedGlow;
   }
 
+  // ===== Pointer state =====
+  const pointer = {
+    x: 0, y: 0,
+    active: false,
+    releaseAt: 0,
+    isTouch: false
+  };
+
+  function canvasToLocal(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / r.width * W,
+      y: (e.clientY - r.top) / r.height * H
+    };
+  }
+
+  canvas.addEventListener('pointerdown', e => {
+    const p = canvasToLocal(e);
+    pointer.x = p.x; pointer.y = p.y;
+    pointer.active = true;
+    pointer.isTouch = (e.pointerType !== 'mouse');
+    if (pointer.isTouch) {
+      pointer.releaseAt = performance.now() + TOUCH_HOLD_MS;
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse') {
+      const p = canvasToLocal(e);
+      pointer.x = p.x; pointer.y = p.y;
+      pointer.active = true;
+      pointer.isTouch = false;
+      pointer.releaseAt = 0;
+    } else if (pointer.active) {
+      const p = canvasToLocal(e);
+      pointer.x = p.x; pointer.y = p.y;
+      pointer.releaseAt = performance.now() + TOUCH_HOLD_MS;
+    }
+  });
+
+  canvas.addEventListener('pointerup', e => {
+    if (pointer.isTouch) {
+      pointer.releaseAt = Math.max(pointer.releaseAt, performance.now() + TOUCH_HOLD_MS);
+    }
+  });
+
+  canvas.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'mouse') {
+      pointer.active = false;
+      pointer.releaseAt = 0;
+    }
+  });
+
+  canvas.addEventListener('pointercancel', e => {
+    if (e.pointerType === 'mouse') pointer.active = false;
+  });
+
+  // ===== Hover update =====
+  function updateHover(dtMs) {
+    hoverActive = false;
+    const speed = 1 - Math.exp(-dtMs / 1000 * HOVER_GROW_SPEED);
+    const R2 = HOVER_RADIUS * HOVER_RADIUS;
+    const px = pointer.x, py = pointer.y;
+    const on = pointer.active;
+
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      let target = 0;
+      if (on && it.f >= ANIM_FRAMES) {
+        const dx = it.cx - px, dy = it.cy - py;
+        if (dx * dx + dy * dy < R2) target = 1;
+      }
+      it.hv += (target - it.hv) * speed;
+      if (it.hv < 0.005) it.hv = 0;
+      if (it.hv > 0.01) hoverActive = true;
+    }
+
+    for (let i = 0; i < nameItems.length; i++) {
+      const it = nameItems[i];
+      if (!it.hoverable) continue;
+      let target = 0;
+      if (on && it.progress >= 1) {
+        const cx = nameOffX + it.x * nameScale;
+        const cy = nameOffY + it.y * nameScale;
+        const dx = cx - px, dy = cy - py;
+        if (dx * dx + dy * dy < R2) target = 1;
+      }
+      it.hv += (target - it.hv) * speed;
+      if (it.hv < 0.005) it.hv = 0;
+      if (it.hv > 0.01) hoverActive = true;
+    }
+  }
+
   // ===== Update =====
   function update(dtMs) {
+    // Touch release timer
+    if (pointer.active && pointer.releaseAt > 0 && performance.now() > pointer.releaseAt) {
+      pointer.active = false;
+      pointer.releaseAt = 0;
+    }
+
     elapsed += dtMs;
 
     if (!allSpawned) {
@@ -471,7 +601,6 @@
       nameStartAt = elapsed;
     }
 
-    // Name reveal
     if (nameStarted) {
       const sinceStart = elapsed - nameStartAt;
       const stagger = NAME_STAGGER_MS / Math.max(1, nameItems.length);
@@ -483,7 +612,6 @@
       }
     }
 
-    // Shimmer (heart + name после проявления)
     const nameSettled = nameStarted && elapsed > nameStartAt + NAME_STAGGER_MS + NAME_FADE_MS + 200;
     if (allDone) {
       shimmerTimer += dtMs;
@@ -498,6 +626,10 @@
         if (pool.length) pool[Math.floor(Math.random() * pool.length)].flash = 0.6;
       }
     }
+
+    // Hover (only when needed, to skip the N-item loop)
+    if (pointer.active || hoverActive) updateHover(dtMs);
+    else hoverActive = false;
   }
 
   // ===== Draw name buffer =====
@@ -527,6 +659,66 @@
     nc.globalCompositeOperation = 'destination-in';
     nc.drawImage(nd.maskCanvas, 0, 0);
     nc.globalCompositeOperation = 'source-over';
+  }
+
+  // ===== Draw hovered enlarged phrases on top =====
+  function drawHoverLayer() {
+    if (!hoverActive && !pointer.active) return;
+
+    // Собираем все «приближенные» элементы и сортируем (наименее приближенный — снизу)
+    const list = [];
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      if (it.hv > 0.01) list.push({ kind: 0, ref: it });
+    }
+    for (let i = 0; i < nameItems.length; i++) {
+      const it = nameItems[i];
+      if (it.hoverable && it.hv > 0.01) list.push({ kind: 1, ref: it });
+    }
+    if (!list.length) return;
+    list.sort((a, b) => a.ref.hv - b.ref.hv);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let k = 0; k < list.length; k++) {
+      const entry = list[k];
+      const e = entry.ref.hv;
+      let cx, cy, text, baseSize, color, flashVal;
+
+      if (entry.kind === 0) {
+        const it = entry.ref;
+        cx = it.cx; cy = it.cy;
+        text = it.p.text;
+        baseSize = it.p.size;
+        flashVal = it.flash;
+        color = flashVal > 0 ? mix(it.p.color, FLASH, flashVal) : it.p.color;
+      } else {
+        const it = entry.ref;
+        cx = nameOffX + it.x * nameScale;
+        cy = nameOffY + it.y * nameScale;
+        text = it.text;
+        baseSize = it.size * nameScale;
+        flashVal = it.flash;
+        color = flashVal > 0 ? mix(it.color, FLASH, flashVal) : it.color;
+      }
+
+      const targetSize = (entry.kind === 0)
+        ? baseSize * HOVER_SCALE
+        : Math.max(baseSize * HOVER_SCALE, HOVER_MIN_READABLE);
+
+      const drawSize = baseSize + (targetSize - baseSize) * e;
+      const drawColor = mix(color, HOVER_TINT, HOVER_TINT_MIX * e);
+
+      ctx.font = 'bold ' + drawSize + 'px ' + FONT_FAMILY;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 10 * e;
+      ctx.fillStyle = colStr(drawColor);
+      ctx.fillText(text, cx, cy);
+    }
+
+    ctx.restore();
   }
 
   // ===== Draw =====
@@ -573,7 +765,6 @@
       ctx.fillText(p.text, px, py);
     }
 
-    // ===== Name =====
     if (nameStarted) {
       let anyVisible = false;
       for (let i = 0; i < nameItems.length; i++) {
@@ -589,6 +780,9 @@
         );
       }
     }
+
+    // ===== Hover / tap enlarged phrases on top =====
+    drawHoverLayer();
   }
 
   // ===== Main loop =====
