@@ -56,6 +56,19 @@
   const BLOOD   = [0.98, 0.10, 0.16];
   const FLASH   = [1.00, 0.78, 0.78];
 
+  // ===== Name config =====
+  const NAME_TEXT = "Саша";
+  const NAME_MASK_FONT_PX = 400;                  // разрешение маски
+  const NAME_PHRASE_SIZES = [18, 20, 22, 24];     // размеры фраз внутри маски
+  const NAME_ROW_H = Math.ceil(24 * 1.4) + 4;     // ~38
+  const NAME_MASK_GAP = 8;
+  const NAME_STAGGER_MS = 1200;                   // общая задержка «проявления»
+  const NAME_FADE_MS = 500;                       // fade-in одной фразы
+  const NAME_GAP_BELOW_HEART = 20;
+  const NAME_BOTTOM_MARGIN = 30;
+  const NAME_WIDTH_RATIO = 0.95;                  // не шире 95% сердца
+  const NAME_LIFT_PX = 20;                        // подъём фразы при появлении (canvas px)
+
   const PHRASES = [
   "У тебя потрясающая улыбка",
   "Ты невероятно обаятельная",
@@ -65,6 +78,7 @@
   "Ты очень милая",
   "Ты умеешь вдохновлять",
   "У тебя нежный и приятный голос",
+  "Саша",
   "Ты восхитетельна",
   "Ты восьмое чудо света",
   "Ты выглядишь всегда великолепно",
@@ -90,6 +104,7 @@
     };
   }
   const rng = mulberry32(11);
+  const nameRng = mulberry32(22);
 
   const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
   const easeOutCubic = u => 1 - Math.pow(1 - u, 3);
@@ -160,7 +175,7 @@
     return w;
   }
 
-  // ===== Build placement =====
+  // ===== Build placement (heart) =====
   function build() {
     let cycleIdx = 0;
     let order = PHRASES.slice();
@@ -242,6 +257,138 @@
     return edges.concat(inner);
   }
 
+  // ===== Build name mask =====
+  function buildNameShape() {
+    const mFontPx = NAME_MASK_FONT_PX;
+    const tmp = document.createElement('canvas');
+    const tctx = tmp.getContext('2d');
+    tctx.font = 'bold ' + mFontPx + 'px ' + FONT_FAMILY;
+    const tm = tctx.measureText(NAME_TEXT);
+    const textW = Math.ceil(tm.width) + 40;
+    const textH = Math.ceil(mFontPx * 1.4) + 20;
+
+    tmp.width = textW;
+    tmp.height = textH;
+    tctx.font = 'bold ' + mFontPx + 'px ' + FONT_FAMILY;
+    tctx.textAlign = 'center';
+    tctx.textBaseline = 'middle';
+    tctx.fillStyle = '#fff';
+    tctx.fillText(NAME_TEXT, textW / 2, textH / 2);
+
+    let maskBbox;
+    try {
+      const img = tctx.getImageData(0, 0, textW, textH).data;
+      let minX = textW, maxX = 0, minY = textH, maxY = 0;
+      for (let yy = 0; yy < textH; yy++) {
+        for (let xx = 0; xx < textW; xx++) {
+          if (img[(yy * textW + xx) * 4 + 3] > 32) {
+            if (xx < minX) minX = xx;
+            if (xx > maxX) maxX = xx;
+            if (yy < minY) minY = yy;
+            if (yy > maxY) maxY = yy;
+          }
+        }
+      }
+      maskBbox = { x0: minX, x1: maxX, y0: minY, y1: maxY, w: maxX - minX, h: maxY - minY };
+    } catch (e) {
+      const capH = mFontPx * 0.72;
+      maskBbox = {
+        x0: 20, x1: 20 + tm.width,
+        y0: (textH - capH) / 2, y1: (textH + capH) / 2,
+        w: tm.width, h: capH
+      };
+    }
+
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = textW;
+    maskCanvas.height = textH;
+    maskCanvas.getContext('2d').drawImage(tmp, 0, 0);
+
+    const nameCanvas = document.createElement('canvas');
+    nameCanvas.width = textW;
+    nameCanvas.height = textH;
+    const nameCtx = nameCanvas.getContext('2d');
+    nameCtx.textAlign = 'center';
+    nameCtx.textBaseline = 'middle';
+
+    return { maskBbox, maskCanvas, nameCanvas, nameCtx, textW, textH };
+  }
+
+  // ===== Build name items (phrases inside mask bbox) =====
+  function buildNameItems(nd) {
+    const cycle = (function () {
+      let order = PHRASES.slice();
+      const shuffle = arr => {
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(nameRng() * (i + 1));
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+      };
+      shuffle(order);
+      let idx = 0;
+      return function () {
+        if (idx >= order.length) { idx = 0; order = PHRASES.slice(); shuffle(order); }
+        return order[idx++];
+      };
+    })();
+
+    const b = nd.maskBbox;
+    const items = [];
+
+    for (let y = b.y0 + NAME_ROW_H / 2; y < b.y1; y += NAME_ROW_H) {
+      let cur = b.x0;
+      let guard = 0;
+      while (cur < b.x1 && guard < 400) {
+        guard++;
+        let placed = false;
+        for (let attempt = 0; attempt < 14; attempt++) {
+          const text = cycle();
+          const size = NAME_PHRASE_SIZES[Math.floor(nameRng() * NAME_PHRASE_SIZES.length)];
+          const w = measure(text, size);
+          if (isFinite(w) && w > 0 && cur + w <= b.x1) {
+            const rel = (y - b.y0) / Math.max(1, b.h);
+            let base = mix(CRIMSON, BLOOD, 0.15 + 0.5 * rel);
+            base = mix(base, WINE, nameRng() * 0.25);
+            items.push({
+              x: cur + w / 2,
+              y: y,
+              text: text,
+              size: size,
+              w: w,
+              color: base.map(v => Math.min(1, v)),
+              progress: 0,
+              flash: 0
+            });
+            cur += w + NAME_MASK_GAP;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) break;
+      }
+    }
+    return items;
+  }
+
+  // ===== Compute name placement under heart =====
+  function computeNamePlacement(nd, heartBbox) {
+    const heartW = heartBbox.right - heartBbox.left;
+    const nameCenterX = (heartBbox.left + heartBbox.right) / 2;
+    const nameTopY = heartBbox.bottom + NAME_GAP_BELOW_HEART;
+    const availableH = H - NAME_BOTTOM_MARGIN - nameTopY;
+    const availableW = W - 60;
+
+    const targetW = Math.min(availableW, heartW * NAME_WIDTH_RATIO);
+    const scaleW = targetW / nd.maskBbox.w;
+    const scaleH = availableH / nd.maskBbox.h;
+    const scale = Math.min(scaleW, scaleH);
+
+    const offX = nameCenterX - (nd.maskBbox.w * scale) / 2 - nd.maskBbox.x0 * scale;
+    const offY = nameTopY - nd.maskBbox.y0 * scale;
+
+    return { scale: scale, offX: offX, offY: offY };
+  }
+
   // ===== Animation state =====
   const ORDER = build();
   const ITEMS = ORDER.map(p => ({
@@ -255,7 +402,33 @@
 
   const RATE = ITEMS.length / (DURATION_MS / TICK_MS);
   let spawnAcc = 0, spawnIdx = 0, allSpawned = false, allDone = false, shimmerTimer = 0;
+  let elapsed = 0;
   let cachedGlow = null;
+
+  // ===== Compute heart bbox + name =====
+  const HEART_BBOX = (function () {
+    let top = Infinity, bottom = -Infinity, left = Infinity, right = -Infinity;
+    for (const p of POLY) {
+      const cx = toCanvasX(p[0]);
+      const cy = toCanvasY(p[1]);
+      if (cy < top) top = cy;
+      if (cy > bottom) bottom = cy;
+      if (cx < left) left = cx;
+      if (cx > right) right = cx;
+    }
+    return { top: top, bottom: bottom, left: left, right: right };
+  })();
+
+  const nameData = buildNameShape();
+  const nameItems = buildNameItems(nameData);
+  const namePlacement = computeNamePlacement(nameData, HEART_BBOX);
+  const nameScale = namePlacement.scale;
+  const nameOffX = namePlacement.offX;
+  const nameOffY = namePlacement.offY;
+  const nameLiftMask = NAME_LIFT_PX / nameScale;
+
+  let nameStarted = false;
+  let nameStartAt = 0;
 
   function getGlow() {
     if (!cachedGlow) {
@@ -269,6 +442,8 @@
 
   // ===== Update =====
   function update(dtMs) {
+    elapsed += dtMs;
+
     if (!allSpawned) {
       spawnAcc += RATE * (dtMs / TICK_MS);
       while (spawnAcc >= 1 && spawnIdx < ITEMS.length) {
@@ -290,16 +465,68 @@
       if (it.flash > 0) { it.flash -= dtMs / 260; if (it.flash < 0) it.flash = 0; }
     }
 
-    if (!anyAnimating && allSpawned) allDone = true;
+    if (!anyAnimating && allSpawned && !allDone) {
+      allDone = true;
+      nameStarted = true;
+      nameStartAt = elapsed;
+    }
 
+    // Name reveal
+    if (nameStarted) {
+      const sinceStart = elapsed - nameStartAt;
+      const stagger = NAME_STAGGER_MS / Math.max(1, nameItems.length);
+      for (let i = 0; i < nameItems.length; i++) {
+        const it = nameItems[i];
+        const t = sinceStart - i * stagger;
+        it.progress = clamp(t / NAME_FADE_MS);
+        if (it.flash > 0) { it.flash -= dtMs / 260; if (it.flash < 0) it.flash = 0; }
+      }
+    }
+
+    // Shimmer (heart + name после проявления)
+    const nameSettled = nameStarted && elapsed > nameStartAt + NAME_STAGGER_MS + NAME_FADE_MS + 200;
     if (allDone) {
       shimmerTimer += dtMs;
       if (shimmerTimer >= 140) {
         shimmerTimer = 0;
-        const done = ITEMS.filter(it => it.f >= ANIM_FRAMES);
-        if (done.length) done[Math.floor(Math.random() * done.length)].flash = 0.6;
+        const pool = [];
+        if (Math.random() < 0.65) {
+          for (let i = 0; i < ITEMS.length; i++) if (ITEMS[i].f >= ANIM_FRAMES) pool.push(ITEMS[i]);
+        } else if (nameSettled) {
+          for (let i = 0; i < nameItems.length; i++) if (nameItems[i].progress >= 1) pool.push(nameItems[i]);
+        }
+        if (pool.length) pool[Math.floor(Math.random() * pool.length)].flash = 0.6;
       }
     }
+  }
+
+  // ===== Draw name buffer =====
+  function drawNameToBuffer() {
+    const nd = nameData;
+    const nc = nd.nameCtx;
+    nc.clearRect(0, 0, nd.textW, nd.textH);
+    nc.textAlign = 'center';
+    nc.textBaseline = 'middle';
+
+    let curSize = -1, curFill = '';
+    for (let i = 0; i < nameItems.length; i++) {
+      const it = nameItems[i];
+      if (it.progress <= 0.001) continue;
+      const e = easeOutCubic(it.progress);
+      const offY = (1 - e) * nameLiftMask;
+      let col = it.color;
+      if (it.flash > 0) col = mix(col, FLASH, it.flash);
+      if (it.size !== curSize) { nc.font = 'bold ' + it.size + 'px ' + FONT_FAMILY; curSize = it.size; }
+      nc.globalAlpha = e;
+      const fs = colStr(col);
+      if (fs !== curFill) { nc.fillStyle = fs; curFill = fs; }
+      nc.fillText(it.text, it.x, it.y + offY);
+    }
+    nc.globalAlpha = 1;
+
+    nc.globalCompositeOperation = 'destination-in';
+    nc.drawImage(nd.maskCanvas, 0, 0);
+    nc.globalCompositeOperation = 'source-over';
   }
 
   // ===== Draw =====
@@ -333,7 +560,7 @@
         const u = clamp(it.f / ANIM_FRAMES);
         const e = easeOutCubic(u);
         px = it.cx + it.dx * (1 - e);
-        py = it.cy + (1 - e) * LIFT;              // поднимается снизу вверх
+        py = it.cy + (1 - e) * LIFT;
         const flashU = clamp((u - 0.55) / 0.45);
         const flash = 0.75 * Math.sin(Math.PI * flashU);
         col = mix(BG_RGB, p.color, Math.pow(e, 1.5));
@@ -344,6 +571,23 @@
       const fs = colStr(col);
       if (fs !== curFill) { ctx.fillStyle = fs; curFill = fs; }
       ctx.fillText(p.text, px, py);
+    }
+
+    // ===== Name =====
+    if (nameStarted) {
+      let anyVisible = false;
+      for (let i = 0; i < nameItems.length; i++) {
+        if (nameItems[i].progress > 0.001) { anyVisible = true; break; }
+      }
+      if (anyVisible) {
+        drawNameToBuffer();
+        ctx.drawImage(
+          nameData.nameCanvas,
+          nameOffX, nameOffY,
+          nameData.textW * nameScale,
+          nameData.textH * nameScale
+        );
+      }
     }
   }
 
